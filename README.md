@@ -12,9 +12,9 @@
 - 📚 **Smart Call Stacks** - Automatic stack traces with configurable depth
 - 🔍 **Context Integration** - Extract and log context values effortlessly
 - 🏗️ **Hierarchical Segments** - Organize logs by component/feature paths
-- 📁 **JSON Configuration** - Load settings from external files for easy management
+- 📁 **File Configuration** - Load settings from JSON, YAML, or TOML files with hot reload
 - 📝 **Flexible Output** - Write to files, network, or any io.Writer destination
-- 🚀 **Zero Dependencies** - Built on Go's standard library
+- 🚀 **Lightweight** - Built on Go's standard library with Pole for config watching
 - 📦 **JSON Output** - Structured logs ready for aggregation tools
 
 ## 📦 Installation
@@ -94,12 +94,15 @@ zlog.SetConfig(zlog.Configure(
 {"level":"ERROR","msg":"Database error","source":"#main.processOrder @ /app/order.go:42","callstack":["#main.processOrder @ /app/order.go:42","#main.main @ /app/main.go:15"],"error_msg":"connection refused"}
 ```
 
-### Configuration from JSON File
+### Configuration from File
 
-Load configuration from a JSON file for easier management:
+Load configuration from a JSON, YAML, or TOML file. The file is watched and reloaded automatically:
 
 ```go
-// Load config from file
+// JSON, YAML, or TOML based on file extension
+zlog.SetConfig(zlog.ConfigureFromFile("log-config.yaml"))
+
+// JSON helper kept for compatibility; appends .json when the suffix is missing
 zlog.SetConfig(zlog.ConfigureFromJSONFile("log-config.json"))
 ```
 
@@ -129,8 +132,32 @@ zlog.SetConfig(zlog.ConfigureFromJSONFile("log-config.json"))
 }
 ```
 
+**Example YAML configuration file:**
+```yaml
+logLevel: INFO
+debug:
+  autoSource: true
+  autoCallStack: true
+  maxCallStackDepth: 20
+info:
+  autoSource: true
+  autoCallStack: false
+  maxCallStackDepth: 5
+```
+
+**Example TOML configuration file:**
+```toml
+logLevel = "INFO"
+
+[debug]
+autoSource = true
+autoCallStack = true
+maxCallStackDepth = 20
+```
+
 This approach allows you to:
 - Change configuration without recompiling
+- Reload JSON, YAML, or TOML config files while the process is running
 - Maintain different configs for different environments
 - Share configuration across team members
 
@@ -319,7 +346,9 @@ func processOrder(ctx context.Context, orderID string) error {
 ### Global Functions
 - `SetConfig(config)` - Configure automatic features
 - `Configure(configs...)` - Create configuration
+- `ConfigureFromFile(path)` - Load configuration from a JSON, YAML, or TOML file
 - `ConfigureFromJSONFile(path)` - Load configuration from JSON file
+- `StopConfigWatch()` - Stop watching the active configuration file
 - `SetOutputWriter(writer)` - Set custom output destination (io.Writer)
 - `AutoSourceConfig(level, enabled)` - Auto-add source
 - `AutoCallStackConfig(level, enabled)` - Auto-add stack
@@ -348,14 +377,14 @@ zlog.SetConfig(zlog.Configure(
 ))
 ```
 
-### Environment-Based with JSON
+### Environment-Based with File Config
 ```go
 // Load different configs based on environment
 configFile := os.Getenv("LOG_CONFIG_PATH")
 if configFile == "" {
     configFile = "log-config.json" // default
 }
-zlog.SetConfig(zlog.ConfigureFromJSONFile(configFile))
+zlog.SetConfig(zlog.ConfigureFromFile(configFile))
 ```
 
 ### File-Based Logging
