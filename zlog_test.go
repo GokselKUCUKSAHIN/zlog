@@ -12,12 +12,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/GokselKUCUKSAHIN/zlog"
 )
 
 // setupTestLogger configures logger to write to a buffer for testing
 func setupTestLogger(buf *bytes.Buffer) {
+	zlog.StopConfigWatch()
 	zlog.SetOutputWriter(buf)
 	zlog.SetConfig(zlog.Configure())
 }
@@ -1594,6 +1596,182 @@ func TestConfigureFromJSONFile_WithoutExtension(t *testing.T) {
 	}
 	zlog.SetMinLogLevel(slog.LevelDebug)
 	zlog.SetConfig(zlog.Configure())
+}
+
+func TestConfigureFromFile_YAML(t *testing.T) {
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, "config.yaml")
+	configContent := "logLevel: ERROR\n"
+	if err := os.WriteFile(configPath, []byte(configContent), 0644); err != nil {
+		t.Fatalf("Failed to write config file: %v", err)
+	}
+
+	var buf bytes.Buffer
+	setupTestLogger(&buf)
+	config := zlog.ConfigureFromFile(configPath)
+	zlog.SetConfig(config)
+	buf.Reset()
+	zlog.Warn().Message("should be suppressed")
+	if buf.Len() != 0 {
+		t.Error("Expected Warn to be suppressed at ERROR min level")
+	}
+	buf.Reset()
+	zlog.Error().Message("should appear")
+	if buf.Len() == 0 {
+		t.Error("Expected Error to produce output at ERROR min level")
+	}
+	zlog.SetMinLogLevel(slog.LevelDebug)
+	zlog.SetConfig(zlog.Configure())
+}
+
+func TestConfigureFromFile_TOML(t *testing.T) {
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, "config.toml")
+	configContent := "logLevel = \"WARN\"\n"
+	if err := os.WriteFile(configPath, []byte(configContent), 0644); err != nil {
+		t.Fatalf("Failed to write config file: %v", err)
+	}
+
+	var buf bytes.Buffer
+	setupTestLogger(&buf)
+	config := zlog.ConfigureFromFile(configPath)
+	zlog.SetConfig(config)
+	buf.Reset()
+	zlog.Info().Message("should be suppressed")
+	if buf.Len() != 0 {
+		t.Error("Expected Info to be suppressed at WARN min level")
+	}
+	buf.Reset()
+	zlog.Warn().Message("should appear")
+	if buf.Len() == 0 {
+		t.Error("Expected Warn to produce output at WARN min level")
+	}
+	zlog.SetMinLogLevel(slog.LevelDebug)
+	zlog.SetConfig(zlog.Configure())
+}
+
+func TestConfigureFromFile_UnknownFieldsIgnored(t *testing.T) {
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, "config.json")
+	if err := os.WriteFile(configPath, []byte(`{"logLevel":"ERROR","extra":true}`), 0644); err != nil {
+		t.Fatalf("Failed to write config file: %v", err)
+	}
+
+	var buf bytes.Buffer
+	setupTestLogger(&buf)
+	config := zlog.ConfigureFromFile(configPath)
+	zlog.SetConfig(config)
+	buf.Reset()
+	zlog.Warn().Message("should be suppressed")
+	if buf.Len() != 0 {
+		t.Error("Expected Warn to be suppressed when unknown fields are ignored")
+	}
+	buf.Reset()
+	zlog.Error().Message("should appear")
+	if buf.Len() == 0 {
+		t.Error("Expected Error to produce output at ERROR min level")
+	}
+	zlog.SetMinLogLevel(slog.LevelDebug)
+	zlog.SetConfig(zlog.Configure())
+}
+
+func TestConfigureFromFile_MissingLogLevelKeepsMinLevel(t *testing.T) {
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, "config.json")
+	if err := os.WriteFile(configPath, []byte(`{"logLevel":"ERROR"}`), 0644); err != nil {
+		t.Fatalf("Failed to write config file: %v", err)
+	}
+
+	var buf bytes.Buffer
+	setupTestLogger(&buf)
+	config := zlog.ConfigureFromFile(configPath)
+	zlog.SetConfig(config)
+	if zlog.GetMinLogLevel() != slog.LevelError {
+		t.Fatalf("Expected initial min level ERROR, got %v", zlog.GetMinLogLevel())
+	}
+
+	if err := os.WriteFile(configPath, []byte(`{"debug":{"autoSource":false}}`), 0644); err != nil {
+		t.Fatalf("Failed to update config file: %v", err)
+	}
+
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		if zlog.GetMinLogLevel() != slog.LevelError {
+			t.Fatalf("Expected omitted logLevel to keep min level ERROR, got %v", zlog.GetMinLogLevel())
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	zlog.SetMinLogLevel(slog.LevelDebug)
+	zlog.SetConfig(zlog.Configure())
+}
+
+func TestConfigureFromFile_ConcurrentReloadAndLogging(t *testing.T) {
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, "config.json")
+	if err := os.WriteFile(configPath, []byte(`{"logLevel":"DEBUG","info":{"autoSource":true}}`), 0644); err != nil {
+		t.Fatalf("Failed to write config file: %v", err)
+	}
+
+	var buf bytes.Buffer
+	setupTestLogger(&buf)
+	config := zlog.ConfigureFromFile(configPath)
+	zlog.SetConfig(config)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		deadline := time.Now().Add(6 * time.Second)
+		toggle := false
+		for time.Now().Before(deadline) {
+			toggle = !toggle
+			body := `{"logLevel":"DEBUG","info":{"autoSource":true}}`
+			if toggle {
+				body = `{"logLevel":"INFO","info":{"autoSource":false}}`
+			}
+			_ = os.WriteFile(configPath, []byte(body), 0644)
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
+
+	deadline := time.Now().Add(6 * time.Second)
+	for time.Now().Before(deadline) {
+		zlog.Info().Message("concurrent log")
+	}
+	<-done
+
+	zlog.SetMinLogLevel(slog.LevelDebug)
+	zlog.SetConfig(zlog.Configure())
+}
+
+func TestConfigureFromFile_ReloadsOnChange(t *testing.T) {
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, "config.json")
+	if err := os.WriteFile(configPath, []byte(`{"logLevel":"WARN"}`), 0644); err != nil {
+		t.Fatalf("Failed to write config file: %v", err)
+	}
+
+	var buf bytes.Buffer
+	setupTestLogger(&buf)
+	config := zlog.ConfigureFromFile(configPath)
+	zlog.SetConfig(config)
+	if zlog.GetMinLogLevel() != slog.LevelWarn {
+		t.Fatalf("Expected initial min level WARN, got %v", zlog.GetMinLogLevel())
+	}
+
+	if err := os.WriteFile(configPath, []byte(`{"logLevel":"ERROR"}`), 0644); err != nil {
+		t.Fatalf("Failed to update config file: %v", err)
+	}
+
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		if zlog.GetMinLogLevel() == slog.LevelError {
+			zlog.SetMinLogLevel(slog.LevelDebug)
+			zlog.SetConfig(zlog.Configure())
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatalf("Expected config reload to set min level ERROR, got %v", zlog.GetMinLogLevel())
 }
 
 // TestMinLogLevelConfig tests the MinLogLevelConfig configurable
