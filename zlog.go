@@ -2,7 +2,6 @@ package zlog
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -10,9 +9,11 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
-	"github.com/GokselKUCUKSAHIN/zlog/internal"
+	"github.com/GokselKUCUKSAHIN/pole"
 )
 
 type ZLogger interface {
@@ -41,20 +42,87 @@ type zlogImpl struct {
 
 // levelConfig holds configuration for a specific log level
 type levelConfig struct {
-	AutoSource        bool `json:"autoSource"`        // Automatically add source information
-	AutoCallStack     bool `json:"autoCallStack"`     // Automatically add call stack information
-	MaxCallStackDepth int  `json:"maxCallStackDepth"` // Max call stack depth (0 = use default)
+	AutoSource        bool `json:"autoSource" yaml:"autoSource" toml:"autoSource"`                      // Automatically add source information
+	AutoCallStack     bool `json:"autoCallStack" yaml:"autoCallStack" toml:"autoCallStack"`             // Automatically add call stack information
+	MaxCallStackDepth int  `json:"maxCallStackDepth" yaml:"maxCallStackDepth" toml:"maxCallStackDepth"` // Max call stack depth (0 = use default)
 }
 
 // logConfig holds global configuration for automatic features
 type logConfig struct {
 	minLevel    slog.Level
 	minLevelSet bool
-	LogLevel    string      `json:"logLevel"` // Configuration for LogLevel level (default INFO)
-	Debug       levelConfig `json:"debug"`    // Configuration for Debug level (default MaxCallStackDepth: 20)
-	Info        levelConfig `json:"info"`     // Configuration for Info level (default MaxCallStackDepth: 5)
-	Warn        levelConfig `json:"warn"`     // Configuration for Warn level (default MaxCallStackDepth: 5)
-	Error       levelConfig `json:"error"`    // Configuration for Error level (default MaxCallStackDepth: 10)
+	LogLevel    string      `json:"logLevel" yaml:"logLevel" toml:"logLevel" onChange:"ApplyFromFile"` // Configuration for LogLevel level (default INFO)
+	Debug       levelConfig `json:"debug" yaml:"debug" toml:"debug" onChange:"ApplyFromFile"`          // Configuration for Debug level (default MaxCallStackDepth: 20)
+	Info        levelConfig `json:"info" yaml:"info" toml:"info" onChange:"ApplyFromFile"`             // Configuration for Info level (default MaxCallStackDepth: 5)
+	Warn        levelConfig `json:"warn" yaml:"warn" toml:"warn" onChange:"ApplyFromFile"`             // Configuration for Warn level (default MaxCallStackDepth: 5)
+	Error       levelConfig `json:"error" yaml:"error" toml:"error" onChange:"ApplyFromFile"`          // Configuration for Error level (default MaxCallStackDepth: 10)
+}
+
+func (c *logConfig) ApplyFromFile() {
+	configWatchMu.Lock()
+	if activeConfigReader == nil {
+		configWatchMu.Unlock()
+		return
+	}
+
+	current := activeConfigReader.Current()
+	if current == nil || !sameFileConfig(*c, *current) {
+		configWatchMu.Unlock()
+		return
+	}
+
+	next := *c
+	if sameFileConfig(snapshotConfig(), next) {
+		configWatchMu.Unlock()
+		return
+	}
+	SetConfig(next)
+	path := activeConfigPath
+	configWatchMu.Unlock()
+
+	currentInfoLogger().Info("config reloaded", slog.String("segment", "zlog/ConfigureFromFile"), slog.String("file", path))
+}
+
+func snapshotConfig() logConfig {
+	if cfg := globalConfig.Load(); cfg != nil {
+		return *cfg
+	}
+	return logConfig{}
+}
+
+func configWatchError(path string, err error) {
+	currentWarnLogger().Warn("an error occurred while reloading zlog config file. Previous configurations kept", slog.String("segment", "zlog/ConfigureFromFile"), slog.String("file", path), slog.String("error_msg", err.Error()))
+}
+
+func currentInfoLogger() *slog.Logger {
+	loggerMu.RLock()
+	defer loggerMu.RUnlock()
+	return infoLogger
+}
+
+func currentWarnLogger() *slog.Logger {
+	loggerMu.RLock()
+	defer loggerMu.RUnlock()
+	return warnLogger
+}
+
+func startConfigReader(configPath string) (*pole.FileReader[logConfig], error) {
+	return pole.Read[logConfig](
+		configPath,
+		pole.WithUnknownFields[logConfig](),
+		pole.WithErrorHandler[logConfig](configWatchError),
+	)
+}
+
+func setActiveConfigReader(reader *pole.FileReader[logConfig], path string) {
+	configWatchMu.Lock()
+	defer configWatchMu.Unlock()
+	activeConfigReader = reader
+	activeConfigPath = path
+}
+
+func sameFileConfig(a, b logConfig) bool {
+	return a.LogLevel == b.LogLevel && a.Debug == b.Debug && a.Info == b.Info && a.Warn == b.Warn && a.Error == b.Error
 }
 
 type Configurable = func(config *logConfig)
@@ -87,48 +155,59 @@ func Configure(configs ...Configurable) logConfig {
 	return conf
 }
 
+// ConfigureFromJSONFile loads configuration from a JSON file and watches it for changes.
+// If the path has no .json suffix, .json is appended.
 func ConfigureFromJSONFile(configPath string) logConfig {
 	if !strings.HasSuffix(configPath, ".json") {
 		configPath += ".json"
 	}
+	return ConfigureFromFile(configPath)
+}
 
-	conf, ok := parseConfigFile(configPath)
-	if !ok {
+// ConfigureFromFile loads configuration from a JSON, YAML, or TOML file and watches it for changes.
+// The file format is selected from the path extension: .json, .yaml, .yml, or .toml.
+// On read or parse failure, default configurations are returned and any existing watcher is left running.
+func ConfigureFromFile(configPath string) logConfig {
+	configWatchMu.Lock()
+	prevPath := activeConfigPath
+	prevReader := activeConfigReader
+	activeConfigReader = nil
+	activeConfigPath = ""
+	configWatchMu.Unlock()
+	if prevReader != nil {
+		prevReader.Close()
+	}
+
+	reader, err := startConfigReader(configPath)
+	if err != nil {
+		currentWarnLogger().Warn("an error occurred while reading zlog config file. Default configurations applied", slog.String("segment", "zlog/ConfigureFromFile"), slog.String("file", configPath), slog.String("error_msg", err.Error()))
+		if prevPath != "" {
+			if restored, restoreErr := startConfigReader(prevPath); restoreErr == nil {
+				setActiveConfigReader(restored, prevPath)
+			}
+		}
 		return logConfig{}
 	}
 
-	if activeConfigWatcher != nil {
-		activeConfigWatcher.Stop()
-	}
+	setActiveConfigReader(reader, configPath)
 
-	watcher := internal.NewFileWatcher(configPath, func() {
-		if updated, ok := parseConfigFile(configPath); ok {
-			infoLogger.Info("config reloaded", slog.String("segment", "zlog/ConfigureFromJSONFile"), slog.String("file", configPath))
-			SetConfig(updated)
-		}
-	})
-	if err := watcher.Start(); err != nil {
-		warnLogger.Warn("failed to start config file watcher", slog.String("segment", "zlog/ConfigureFromJSONFile"), slog.String("file", configPath), slog.String("error_msg", err.Error()))
-	} else {
-		activeConfigWatcher = watcher
+	conf := reader.Current()
+	if conf == nil {
+		return logConfig{}
 	}
-
-	return conf
+	return *conf
 }
 
-func parseConfigFile(configPath string) (logConfig, bool) {
-	data, err := os.ReadFile(configPath)
-	if err != nil {
-		warnLogger.Warn("an error occurred while reading zlog config file. Default configurations applied", slog.String("segment", "zlog/ConfigureFromJSONFile"), slog.String("error_msg", err.Error()))
-		return logConfig{}, false
+// StopConfigWatch stops watching the active configuration file.
+// The last applied configuration remains in effect.
+func StopConfigWatch() {
+	configWatchMu.Lock()
+	defer configWatchMu.Unlock()
+	if activeConfigReader != nil {
+		activeConfigReader.Close()
+		activeConfigReader = nil
+		activeConfigPath = ""
 	}
-
-	var conf logConfig
-	if err = json.Unmarshal(data, &conf); err != nil {
-		warnLogger.Warn("an error occurred while json unmarshal zlog config file. Default configurations applied", slog.String("segment", "zlog/ConfigureFromJSONFile"), slog.String("error_msg", err.Error()))
-		return logConfig{}, false
-	}
-	return conf, true
 }
 
 func AutoSourceConfig(level slog.Level, autoSource bool) Configurable {
@@ -188,13 +267,16 @@ func MaxCallStackDepthConfig(level slog.Level, maxDepth int) Configurable {
 var (
 	globalMinLevel slog.LevelVar
 
-	debugLogger         *slog.Logger
-	infoLogger          *slog.Logger
-	warnLogger          *slog.Logger
-	errorLogger         *slog.Logger
-	globalConfig        logConfig
-	logOutput           io.Writer = os.Stdout // Can be overridden for testing
-	activeConfigWatcher *internal.FileWatcher
+	debugLogger        *slog.Logger
+	infoLogger         *slog.Logger
+	warnLogger         *slog.Logger
+	errorLogger        *slog.Logger
+	globalConfig       atomic.Pointer[logConfig]
+	logOutput          io.Writer = os.Stdout // Can be overridden for testing
+	activeConfigReader *pole.FileReader[logConfig]
+	activeConfigPath   string
+	configWatchMu      sync.Mutex
+	loggerMu           sync.RWMutex
 
 	// Default call stack depths for each log level
 	defaultCallStackDepths = map[slog.Level]int{
@@ -215,6 +297,8 @@ func initializeLoggers() {
 
 func init() {
 	globalMinLevel.Set(slog.LevelDebug) // default: all levels pass
+	empty := logConfig{}
+	globalConfig.Store(&empty)
 	initializeLoggers()
 }
 
@@ -253,7 +337,8 @@ func initNewSlog(customLevel slog.Level) *slog.Logger {
 //
 // ))
 func SetConfig(config logConfig) {
-	globalConfig = config
+	cfg := config
+	globalConfig.Store(&cfg)
 	if config.minLevelSet {
 		globalMinLevel.Set(config.minLevel)
 	}
@@ -291,6 +376,8 @@ func GetMinLogLevel() slog.Level {
 //	multiWriter := io.MultiWriter(os.Stdout, file)
 //	zlog.SetOutputWriter(multiWriter)
 func SetOutputWriter(writer io.Writer) {
+	loggerMu.Lock()
+	defer loggerMu.Unlock()
 	logOutput = writer
 	initializeLoggers()
 }
@@ -657,20 +744,21 @@ func (z *zlogImpl) appendAttrs(attrs ...any) ZLogger {
 // applyAutoFeatures applies automatic features based on global config
 func (z *zlogImpl) applyAutoFeatures(level slog.Level) ZLogger {
 	var autoSource, autoCallStack bool
+	cfg := snapshotConfig()
 
 	switch level {
 	case slog.LevelDebug:
-		autoSource = globalConfig.Debug.AutoSource
-		autoCallStack = globalConfig.Debug.AutoCallStack
+		autoSource = cfg.Debug.AutoSource
+		autoCallStack = cfg.Debug.AutoCallStack
 	case slog.LevelInfo:
-		autoSource = globalConfig.Info.AutoSource
-		autoCallStack = globalConfig.Info.AutoCallStack
+		autoSource = cfg.Info.AutoSource
+		autoCallStack = cfg.Info.AutoCallStack
 	case slog.LevelWarn:
-		autoSource = globalConfig.Warn.AutoSource
-		autoCallStack = globalConfig.Warn.AutoCallStack
+		autoSource = cfg.Warn.AutoSource
+		autoCallStack = cfg.Warn.AutoCallStack
 	case slog.LevelError:
-		autoSource = globalConfig.Error.AutoSource
-		autoCallStack = globalConfig.Error.AutoCallStack
+		autoSource = cfg.Error.AutoSource
+		autoCallStack = cfg.Error.AutoCallStack
 	}
 
 	if autoSource {
@@ -700,25 +788,26 @@ func (z *zlogImpl) applyAutoFeatures(level slog.Level) ZLogger {
 // getMaxCallStackDepth returns the max call stack depth for the given level
 // If config value is 0, returns the default value
 func getMaxCallStackDepth(level slog.Level) int {
+	cfg := snapshotConfig()
 	switch level {
 	case slog.LevelDebug:
-		if globalConfig.Debug.MaxCallStackDepth > 0 {
-			return globalConfig.Debug.MaxCallStackDepth
+		if cfg.Debug.MaxCallStackDepth > 0 {
+			return cfg.Debug.MaxCallStackDepth
 		}
 		return defaultCallStackDepths[level]
 	case slog.LevelInfo:
-		if globalConfig.Info.MaxCallStackDepth > 0 {
-			return globalConfig.Info.MaxCallStackDepth
+		if cfg.Info.MaxCallStackDepth > 0 {
+			return cfg.Info.MaxCallStackDepth
 		}
 		return defaultCallStackDepths[level]
 	case slog.LevelWarn:
-		if globalConfig.Warn.MaxCallStackDepth > 0 {
-			return globalConfig.Warn.MaxCallStackDepth
+		if cfg.Warn.MaxCallStackDepth > 0 {
+			return cfg.Warn.MaxCallStackDepth
 		}
 		return defaultCallStackDepths[level]
 	case slog.LevelError:
-		if globalConfig.Error.MaxCallStackDepth > 0 {
-			return globalConfig.Error.MaxCallStackDepth
+		if cfg.Error.MaxCallStackDepth > 0 {
+			return cfg.Error.MaxCallStackDepth
 		}
 		return defaultCallStackDepths[level]
 	default:
