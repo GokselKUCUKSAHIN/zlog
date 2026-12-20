@@ -94,16 +94,27 @@ func configWatchError(path string, err error) {
 	currentWarnLogger().Warn("an error occurred while reloading zlog config file. Previous configurations kept", slog.String("segment", "zlog/ConfigureFromFile"), slog.String("file", path), slog.String("error_msg", err.Error()))
 }
 
-func currentInfoLogger() *slog.Logger {
+func currentLogger(level slog.Level) *slog.Logger {
 	loggerMu.RLock()
 	defer loggerMu.RUnlock()
-	return infoLogger
+	switch level {
+	case slog.LevelDebug:
+		return debugLogger
+	case slog.LevelInfo:
+		return infoLogger
+	case slog.LevelWarn:
+		return warnLogger
+	default:
+		return errorLogger
+	}
+}
+
+func currentInfoLogger() *slog.Logger {
+	return currentLogger(slog.LevelInfo)
 }
 
 func currentWarnLogger() *slog.Logger {
-	loggerMu.RLock()
-	defer loggerMu.RUnlock()
-	return warnLogger
+	return currentLogger(slog.LevelWarn)
 }
 
 func startConfigReader(configPath string) (*pole.FileReader[logConfig], error) {
@@ -396,7 +407,7 @@ func Debug() ZLogger {
 	}
 	level := slog.LevelDebug
 	z := &zlogImpl{
-		logger:            debugLogger,
+		logger:            currentLogger(level),
 		maxCallStackDepth: getMaxCallStackDepth(level),
 	}
 	return z.applyAutoFeatures(level)
@@ -416,7 +427,7 @@ func Info() ZLogger {
 	}
 	level := slog.LevelInfo
 	z := &zlogImpl{
-		logger:            infoLogger,
+		logger:            currentLogger(level),
 		maxCallStackDepth: getMaxCallStackDepth(level),
 	}
 	return z.applyAutoFeatures(level)
@@ -436,7 +447,7 @@ func Warn() ZLogger {
 	}
 	level := slog.LevelWarn
 	z := &zlogImpl{
-		logger:            warnLogger,
+		logger:            currentLogger(level),
 		maxCallStackDepth: getMaxCallStackDepth(level),
 	}
 	return z.applyAutoFeatures(level)
@@ -456,7 +467,7 @@ func Error() ZLogger {
 	}
 	level := slog.LevelError
 	z := &zlogImpl{
-		logger:            errorLogger,
+		logger:            currentLogger(level),
 		maxCallStackDepth: getMaxCallStackDepth(level),
 	}
 	return z.applyAutoFeatures(level)

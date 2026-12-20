@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -2146,4 +2147,30 @@ func TestConfigure_MultipleOptions(t *testing.T) {
 	}
 	zlog.SetMinLogLevel(slog.LevelDebug)
 	zlog.SetConfig(zlog.Configure())
+}
+
+func TestSetOutputWriterConcurrentWithLogging(t *testing.T) {
+	var buf1, buf2 bytes.Buffer
+	setupTestLogger(&buf1)
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 2000; i++ {
+			zlog.Info().Message("race")
+			zlog.Error().Message("race")
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 200; i++ {
+			if i%2 == 0 {
+				zlog.SetOutputWriter(&buf1)
+			} else {
+				zlog.SetOutputWriter(&buf2)
+			}
+		}
+	}()
+	wg.Wait()
 }
