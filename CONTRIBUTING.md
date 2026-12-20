@@ -76,7 +76,7 @@ make test-race            # Race detector
 make test-all             # Verbose + coverage + bench + race
 ```
 
-There is no PR CI workflow yet; please run tests locally (ideally `make test-all`) before requesting review.
+Pull requests and pushes run `go test ./...` and `go test -race ./...` in GitHub Actions. Please also run tests locally (ideally `make test-all`) before requesting review.
 
 ## Pull requests
 
