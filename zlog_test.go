@@ -1957,7 +1957,7 @@ func TestLogLevelFromJSON_AllLevels(t *testing.T) {
 		{"warn lowercase", "warn", slog.LevelWarn},
 		{"error level", "ERROR", slog.LevelError},
 		{"error lowercase", "error", slog.LevelError},
-		{"unknown defaults to info", "UNKNOWN", slog.LevelInfo},
+		{"unknown keeps current level", "UNKNOWN", slog.LevelError},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1970,6 +1970,7 @@ func TestLogLevelFromJSON_AllLevels(t *testing.T) {
 			}
 			var buf bytes.Buffer
 			setupTestLogger(&buf)
+			zlog.SetMinLogLevel(slog.LevelError)
 			config := zlog.ConfigureFromJSONFile(configPath)
 			zlog.SetConfig(config)
 			if zlog.GetMinLogLevel() != tt.expected {

@@ -349,7 +349,12 @@ func SetConfig(config logConfig) {
 		globalMinLevel.Set(config.minLevel)
 	}
 	if config.LogLevel != "" {
-		globalMinLevel.Set(parseLogInfo(config.LogLevel))
+		level, ok := parseLogInfo(config.LogLevel)
+		if !ok {
+			currentWarnLogger().Warn("invalid zlog logLevel. Previous minimum log level kept", slog.String("segment", "zlog/SetConfig"), slog.String("logLevel", config.LogLevel))
+			return
+		}
+		globalMinLevel.Set(level)
 	}
 }
 
@@ -848,16 +853,16 @@ func getSourceString(skip int) (string, bool) {
 	return b.String(), true
 }
 
-func parseLogInfo(level string) slog.Level {
-	switch strings.ToLower(level) {
+func parseLogInfo(level string) (slog.Level, bool) {
+	switch strings.ToLower(strings.TrimSpace(level)) {
 	case "debug":
-		return slog.LevelDebug
+		return slog.LevelDebug, true
 	case "info":
-		return slog.LevelInfo
+		return slog.LevelInfo, true
 	case "warn":
-		return slog.LevelWarn
+		return slog.LevelWarn, true
 	case "error":
-		return slog.LevelError
+		return slog.LevelError, true
 	}
-	return slog.LevelInfo
+	return 0, false
 }
