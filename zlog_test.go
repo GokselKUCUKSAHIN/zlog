@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -2218,4 +2219,32 @@ func TestConfigureFromFile_FailureKeepsPreviousConfig(t *testing.T) {
 
 	zlog.SetMinLogLevel(slog.LevelDebug)
 	zlog.SetConfig(zlog.Configure())
+}
+
+func TestFatalWritesToCustomOutput(t *testing.T) {
+	if os.Getenv("ZLOG_FATAL_HELPER") == "1" {
+		path := os.Getenv("ZLOG_FATAL_PATH")
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+		if err != nil {
+			os.Exit(2)
+		}
+		zlog.SetOutputWriter(file)
+		zlog.Error().Fatal("fatal-to-file")
+		return
+	}
+
+	path := filepath.Join(t.TempDir(), "fatal.log")
+	cmd := exec.Command(os.Args[0], "-test.run=TestFatalWritesToCustomOutput")
+	cmd.Env = append(os.Environ(), "ZLOG_FATAL_HELPER=1", "ZLOG_FATAL_PATH="+path)
+	if err := cmd.Run(); err == nil {
+		t.Fatal("Expected fatal helper to exit with a non-zero status")
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("Failed to read fatal output: %v", err)
+	}
+	if !strings.Contains(string(data), "fatal-to-file") {
+		t.Fatalf("Expected fatal message in custom output, got %q", string(data))
+	}
 }

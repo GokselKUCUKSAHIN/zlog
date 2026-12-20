@@ -125,6 +125,15 @@ func preservedConfig() logConfig {
 	return cfg
 }
 
+func syncLogOutput() {
+	loggerMu.RLock()
+	writer := logOutput
+	loggerMu.RUnlock()
+	if syncer, ok := writer.(interface{ Sync() error }); ok {
+		_ = syncer.Sync()
+	}
+}
+
 func startConfigReader(configPath string) (*pole.FileReader[logConfig], error) {
 	return pole.Read[logConfig](
 		configPath,
@@ -713,11 +722,7 @@ func (z *zlogImpl) Msgf(format string, args ...any) {
 //	// Then exits with status 1
 func (z *zlogImpl) Fatal(message string) {
 	z.Message(message)
-	// Ensure logs are written before exit
-	if handler, ok := z.logger.Handler().(interface{ Sync() error }); ok {
-		_ = handler.Sync()
-	}
-	os.Stdout.Sync()
+	syncLogOutput()
 	os.Exit(1)
 }
 
@@ -734,11 +739,7 @@ func (z *zlogImpl) Fatal(message string) {
 //	// Then exits with status 1
 func (z *zlogImpl) Fatalf(format string, args ...any) {
 	z.Messagef(format, args...)
-	// Ensure logs are written before exit
-	if handler, ok := z.logger.Handler().(interface{ Sync() error }); ok {
-		_ = handler.Sync()
-	}
-	os.Stdout.Sync()
+	syncLogOutput()
 	os.Exit(1)
 }
 
