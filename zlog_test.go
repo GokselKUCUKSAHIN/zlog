@@ -2174,3 +2174,47 @@ func TestSetOutputWriterConcurrentWithLogging(t *testing.T) {
 	}()
 	wg.Wait()
 }
+
+func TestConfigureFromFile_FailureKeepsPreviousConfig(t *testing.T) {
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, "config.json")
+	if err := os.WriteFile(configPath, []byte(`{"logLevel":"ERROR","error":{"autoSource":true}}`), 0644); err != nil {
+		t.Fatalf("Failed to write config file: %v", err)
+	}
+
+	var buf bytes.Buffer
+	setupTestLogger(&buf)
+	zlog.SetConfig(zlog.ConfigureFromFile(configPath))
+	if zlog.GetMinLogLevel() != slog.LevelError {
+		t.Fatalf("Expected initial min level ERROR, got %v", zlog.GetMinLogLevel())
+	}
+
+	buf.Reset()
+	zlog.Error().Message("before")
+	before, err := parseLogOutput(buf.String())
+	if err != nil {
+		t.Fatalf("Failed to parse initial log: %v", err)
+	}
+	if _, ok := before["source"]; !ok {
+		t.Fatal("Expected source before failed reload")
+	}
+
+	cfg := zlog.ConfigureFromFile(filepath.Join(tmpDir, "missing.json"))
+	zlog.SetConfig(cfg)
+
+	if zlog.GetMinLogLevel() != slog.LevelError {
+		t.Fatalf("Expected min level ERROR to be kept, got %v", zlog.GetMinLogLevel())
+	}
+	buf.Reset()
+	zlog.Error().Message("after")
+	after, err := parseLogOutput(buf.String())
+	if err != nil {
+		t.Fatalf("Failed to parse log after failed config load: %v", err)
+	}
+	if _, ok := after["source"]; !ok {
+		t.Fatal("Expected autoSource to be kept after failed config load")
+	}
+
+	zlog.SetMinLogLevel(slog.LevelDebug)
+	zlog.SetConfig(zlog.Configure())
+}

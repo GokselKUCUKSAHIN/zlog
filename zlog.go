@@ -117,19 +117,20 @@ func currentWarnLogger() *slog.Logger {
 	return currentLogger(slog.LevelWarn)
 }
 
+func preservedConfig() logConfig {
+	cfg := snapshotConfig()
+	cfg.LogLevel = ""
+	cfg.minLevel = globalMinLevel.Level()
+	cfg.minLevelSet = true
+	return cfg
+}
+
 func startConfigReader(configPath string) (*pole.FileReader[logConfig], error) {
 	return pole.Read[logConfig](
 		configPath,
 		pole.WithUnknownFields[logConfig](),
 		pole.WithErrorHandler[logConfig](configWatchError),
 	)
-}
-
-func setActiveConfigReader(reader *pole.FileReader[logConfig], path string) {
-	configWatchMu.Lock()
-	defer configWatchMu.Unlock()
-	activeConfigReader = reader
-	activeConfigPath = path
 }
 
 func sameFileConfig(a, b logConfig) bool {
@@ -177,34 +178,28 @@ func ConfigureFromJSONFile(configPath string) logConfig {
 
 // ConfigureFromFile loads configuration from a JSON, YAML, or TOML file and watches it for changes.
 // The file format is selected from the path extension: .json, .yaml, .yml, or .toml.
-// On read or parse failure, default configurations are returned and any existing watcher is left running.
+// On read or parse failure, the previously applied configuration is returned and any existing watcher is left running.
 func ConfigureFromFile(configPath string) logConfig {
-	configWatchMu.Lock()
-	prevPath := activeConfigPath
-	prevReader := activeConfigReader
-	activeConfigReader = nil
-	activeConfigPath = ""
-	configWatchMu.Unlock()
-	if prevReader != nil {
-		prevReader.Close()
-	}
-
 	reader, err := startConfigReader(configPath)
 	if err != nil {
-		currentWarnLogger().Warn("an error occurred while reading zlog config file. Default configurations applied", slog.String("segment", "zlog/ConfigureFromFile"), slog.String("file", configPath), slog.String("error_msg", err.Error()))
-		if prevPath != "" {
-			if restored, restoreErr := startConfigReader(prevPath); restoreErr == nil {
-				setActiveConfigReader(restored, prevPath)
-			}
-		}
-		return logConfig{}
+		currentWarnLogger().Warn("an error occurred while reading zlog config file. Previous configurations kept", slog.String("segment", "zlog/ConfigureFromFile"), slog.String("file", configPath), slog.String("error_msg", err.Error()))
+		return preservedConfig()
 	}
-
-	setActiveConfigReader(reader, configPath)
 
 	conf := reader.Current()
 	if conf == nil {
-		return logConfig{}
+		reader.Close()
+		currentWarnLogger().Warn("an error occurred while reading zlog config file. Previous configurations kept", slog.String("segment", "zlog/ConfigureFromFile"), slog.String("file", configPath), slog.String("error_msg", "config reader returned no values"))
+		return preservedConfig()
+	}
+
+	configWatchMu.Lock()
+	prevReader := activeConfigReader
+	activeConfigReader = reader
+	activeConfigPath = configPath
+	configWatchMu.Unlock()
+	if prevReader != nil {
+		prevReader.Close()
 	}
 	return *conf
 }
