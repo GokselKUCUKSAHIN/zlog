@@ -15,7 +15,7 @@ We use a **unit test** approach for zlog. To mock stdout, we use the `io.Writer`
 
 ```bash
 go test -cover
-# coverage: 82.9% of statements
+# coverage: 92.8% of statements
 ```
 
 Detailed coverage report:
@@ -211,7 +211,7 @@ When adding new features:
 
 ## Notes
 
-- Fatal() and Fatalf() methods are not tested because they call os.Exit(). Testing these methods would require a subprocess approach.
+- Fatal() is covered with a subprocess test that writes to a custom output file.
 - Benchmark tests were run on Apple M1 Pro. Results may vary on different hardware.
 - All tests run in isolation and deterministically (except time fields).
 
@@ -268,10 +268,9 @@ Based on benchmark results:
 
 ## Coverage Goals
 
-Current coverage: **82.9%**
+Current coverage: **92.8%**
 
 Not covered:
-- Fatal/Fatalf (requires subprocess testing)
 - Some edge cases in config helpers
 - Unused internal methods (appendAttrs)
 

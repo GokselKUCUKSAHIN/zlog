@@ -61,6 +61,17 @@ zlog.Warn().Message("Warning message")
 zlog.Error().Err(err).Message("Error occurred")
 ```
 
+The default minimum level is `DEBUG`, so every level is emitted until a minimum is set. File configs use `logLevel` (`DEBUG`, `INFO`, `WARN`, `ERROR`). An unknown value is ignored and the current minimum stays in effect.
+
+```go
+zlog.SetConfig(zlog.Configure(
+    zlog.MinLogLevelConfig(slog.LevelInfo),
+))
+
+zlog.SetMinLogLevel(slog.LevelWarn)
+fmt.Println(zlog.GetMinLogLevel())
+```
+
 ### Global Configuration
 
 Configure automatic features once at startup:
@@ -349,6 +360,9 @@ func processOrder(ctx context.Context, orderID string) error {
 - `ConfigureFromFile(path)` - Load configuration from a JSON, YAML, or TOML file
 - `ConfigureFromJSONFile(path)` - Load configuration from JSON file
 - `StopConfigWatch()` - Stop watching the active configuration file
+- `MinLogLevelConfig(level)` - Set the minimum log level in a config value
+- `SetMinLogLevel(level)` - Change the minimum log level at runtime
+- `GetMinLogLevel()` - Read the current minimum log level
 - `SetOutputWriter(writer)` - Set custom output destination (io.Writer)
 - `AutoSourceConfig(level, enabled)` - Auto-add source
 - `AutoCallStackConfig(level, enabled)` - Auto-add stack
